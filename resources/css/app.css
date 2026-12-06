@@ -1,0 +1,54 @@
+@import 'tailwindcss';
+
+@source '../../vendor/laravel/framework/src/Illuminate/Pagination/resources/views/*.blade.php';
+@source '../../storage/framework/views/*.php';
+@source '../**/*.blade.php';
+@source '../**/*.js';
+@source inline("bg-indigo-50 bg-emerald-50 bg-amber-50 bg-rose-50 text-indigo-600 text-emerald-600 text-amber-600 text-rose-600");
+
+@theme {
+    --font-sans: 'Instrument Sans', ui-sans-serif, system-ui, sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji',
+        'Segoe UI Symbol', 'Noto Color Emoji';
+}
+
+@layer base {
+    html {
+        background: #f6f8fb;
+    }
+
+    body {
+        background: #f6f8fb;
+        color: #172033;
+    }
+
+    button,
+    a,
+    input,
+    select {
+        transition-duration: 160ms;
+    }
+
+    button:focus-visible,
+    a:focus-visible,
+    input:focus-visible,
+    select:focus-visible {
+        outline: 3px solid rgba(99, 102, 241, 0.18);
+        outline-offset: 2px;
+    }
+
+    ::selection {
+        background: #dbeafe;
+        color: #1e3a8a;
+    }
+}
+
+@layer components {
+    #usb-serial-panel {
+        border-color: #e8edf5;
+    }
+
+    [data-usb-log] {
+        scrollbar-width: thin;
+        scrollbar-color: #475569 #0f172a;
+    }
+}
