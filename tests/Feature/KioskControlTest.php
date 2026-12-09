@@ -203,7 +203,7 @@ class KioskControlTest extends TestCase
         $this->assertNull($this->device->fresh()->current_borrower_id);
     }
 
-    public function test_checkin_response_includes_borrower_for_sheet_log(): void
+    public function test_confirmed_checkin_response_includes_borrower_for_sheet_log(): void
     {
         $borrower = Borrower::create([
             'code' => 'BRW-SHEET',
@@ -230,12 +230,17 @@ class KioskControlTest extends TestCase
 
         $this->postJson('/api/scans', ['uid' => $item->uid], $this->headers)
             ->assertOk()
+            ->assertJsonPath('title', 'Confirm return');
+
+        $this->travel(2)->seconds();
+        $this->postJson('/api/scans', ['uid' => $item->uid], $this->headers)
+            ->assertOk()
             ->assertJsonPath('title', 'Item returned')
             ->assertJsonPath('borrower', 'Sheet Borrower')
             ->assertJsonPath('item', 'Sheet Test Item');
     }
 
-    public function test_checkin_updates_the_stored_mode_to_return(): void
+    public function test_confirmed_checkin_resets_the_kiosk_to_borrow_mode(): void
     {
         $borrower = Borrower::create([
             'code' => 'BRW-MODE',
@@ -260,15 +265,23 @@ class KioskControlTest extends TestCase
             'status' => 'active',
         ]);
 
-        // Device is still in borrow mode, but scanning a borrowed item checks it in.
+        // The first scan asks for confirmation while leaving the loan active.
+        $this->postJson('/api/scans', ['uid' => $item->uid], $this->headers)
+            ->assertOk()
+            ->assertJsonPath('title', 'Confirm return')
+            ->assertJsonPath('state', 'RETURN_CONFIRMATION_PENDING');
+
+        $this->travel(2)->seconds();
         $this->postJson('/api/scans', ['uid' => $item->uid], $this->headers)
             ->assertOk()
             ->assertJsonPath('title', 'Item returned')
-            ->assertJsonPath('mode', 'return');
+            ->assertJsonPath('mode', 'borrow')
+            ->assertJsonPath('state', 'IDLE');
 
-        $this->assertEquals('return', $this->device->fresh()->mode);
+        $this->assertEquals('borrow', $this->device->fresh()->mode);
         $this->getJson('/api/device/state', $this->headers)
             ->assertOk()
-            ->assertJsonPath('mode', 'return');
+            ->assertJsonPath('mode', 'borrow')
+            ->assertJsonPath('scan_state', 'IDLE');
     }
 }

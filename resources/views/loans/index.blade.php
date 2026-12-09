@@ -42,13 +42,16 @@
                             </td>
                             <td class="px-6 py-4">
                                 <p class="font-medium text-slate-700">{{ $loan->borrower?->name ?? 'Deleted borrower' }}</p>
-                                <p class="mt-0.5 text-xs text-slate-400">{{ $loan->borrower?->code }}</p>
+                                <p class="mt-0.5 text-xs text-slate-400">ID {{ $loan->borrower?->displayId() ?? '—' }} · {{ $loan->borrower?->code }}</p>
                             </td>
                             <td class="px-6 py-4 text-slate-600">{{ $loan->borrowed_at?->format('M d, Y H:i') }}</td>
                             <td class="px-6 py-4 {{ $loan->isOverdue() ? 'font-semibold text-rose-600' : 'text-slate-600' }}">{{ $loan->due_at?->format('M d, Y H:i') }}</td>
                             <td class="px-6 py-4">
                                 @if ($loan->status === 'returned')
                                     <span class="rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-bold text-emerald-700">Returned</span>
+                                    @if ($loan->returned_damaged)
+                                        <span class="ml-1 rounded-full bg-amber-50 px-2.5 py-1 text-xs font-bold text-amber-800">Damaged</span>
+                                    @endif
                                 @elseif ($loan->isOverdue())
                                     <span class="rounded-full bg-rose-50 px-2.5 py-1 text-xs font-bold text-rose-700">Overdue</span>
                                 @else
@@ -62,6 +65,18 @@
                                             @csrf
                                             <button class="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700">Check in</button>
                                         </form>
+                                    @elseif ($loan->returned_damaged)
+                                        <span class="max-w-40 text-right text-xs text-slate-500">{{ $loan->damage_notes ?: 'Damage recorded' }}</span>
+                                    @else
+                                        <details class="text-right">
+                                            <summary class="cursor-pointer rounded-lg border border-amber-200 px-3 py-1.5 text-xs font-semibold text-amber-800 hover:bg-amber-50">Report damage</summary>
+                                            <form method="POST" action="{{ route('loans.damage', $loan) }}" class="mt-2 flex flex-col items-end gap-2">
+                                                @csrf
+                                                <label class="sr-only" for="damage-notes-{{ $loan->id }}">Damage note (optional)</label>
+                                                <input id="damage-notes-{{ $loan->id }}" name="damage_notes" maxlength="500" placeholder="Damage note (optional)" class="w-48 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs">
+                                                <button class="rounded-lg bg-amber-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-amber-800">Save damage report</button>
+                                            </form>
+                                        </details>
                                     @endif
                                     <form method="POST" action="{{ route('loans.destroy', $loan) }}" onsubmit="return confirm('Delete this loan record?')">
                                         @csrf @method('DELETE')

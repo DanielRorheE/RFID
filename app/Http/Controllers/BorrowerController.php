@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Borrower;
+use App\Models\Item;
+use App\Services\RfidService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -27,14 +29,21 @@ class BorrowerController extends Controller
         return view('borrowers.index', compact('borrowers', 'search'));
     }
 
-    public function create(): View
+    public function create(Request $request): View
     {
-        return view('borrowers.form', ['borrower' => new Borrower()]);
+        $uid = RfidService::normalizeUid((string) $request->query('tag_uid', ''));
+
+        return view('borrowers.form', ['borrower' => new Borrower(['tag_uid' => $uid])]);
     }
 
     public function store(Request $request): RedirectResponse
     {
+        $request->merge(['tag_uid' => $this->normalizeOptionalUid($request->input('tag_uid'))]);
         $data = $this->validateBorrower($request);
+        $tagUid = $data['tag_uid'] ?? null;
+        if ($tagUid && Item::where('uid', $tagUid)->exists()) {
+            return back()->withErrors(['tag_uid' => 'This UID is already assigned to an item.'])->withInput();
+        }
         $data['code'] = $data['code'] ?: $this->nextCode();
 
         Borrower::create($data);
@@ -54,9 +63,31 @@ class BorrowerController extends Controller
 
     public function update(Request $request, Borrower $borrower): RedirectResponse
     {
-        $borrower->update($this->validateBorrower($request, $borrower));
+        $request->merge(['tag_uid' => $this->normalizeOptionalUid($request->input('tag_uid'))]);
+        $data = $this->validateBorrower($request, $borrower);
+        $tagUid = $data['tag_uid'] ?? null;
+        if ($tagUid && Item::where('uid', $tagUid)->exists()) {
+            return back()->withErrors(['tag_uid' => 'This UID is already assigned to an item.'])->withInput();
+        }
+        $borrower->update($data);
 
         return redirect()->route('borrowers.index')->with('success', 'Borrower updated successfully.');
+    }
+
+    public function setBanStatus(Request $request, Borrower $borrower): RedirectResponse
+    {
+        $data = $request->validate([
+            'is_banned' => ['required', 'boolean'],
+        ]);
+
+        $borrower->update(['is_banned' => (bool) $data['is_banned']]);
+
+        return back()->with(
+            'success',
+            $borrower->is_banned
+                ? 'Borrower banned from new checkouts. Existing items can still be returned.'
+                : 'Borrower unbanned and able to check out items again.',
+        );
     }
 
     public function destroy(Borrower $borrower): RedirectResponse
@@ -89,5 +120,16 @@ class BorrowerController extends Controller
         $number = $last ? (int) substr($last, 4) + 1 : 1;
 
         return 'BRW-'.str_pad((string) $number, 4, '0', STR_PAD_LEFT);
+    }
+
+    private function normalizeOptionalUid(mixed $uid): mixed
+    {
+        if (! is_string($uid)) {
+            return $uid;
+        }
+
+        $normalized = RfidService::normalizeUid((string) $uid);
+
+        return $normalized !== '' ? $normalized : null;
     }
 }

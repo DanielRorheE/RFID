@@ -52,6 +52,40 @@ class DeviceController extends Controller
     }
 
     /**
+     * Reports whether the background USB bridge is connected to a reader.
+     * The bridge writes storage/app/private/rfid-bridge.json.
+     */
+    public function bridgeStatus(): JsonResponse
+    {
+        $path = storage_path('app/private/rfid-bridge.json');
+        $bridge = is_file($path) ? json_decode((string) file_get_contents($path), true) : null;
+
+        $fresh = is_array($bridge)
+            && isset($bridge['updated_unix'])
+            && (int) $bridge['updated_unix'] >= time() - 45;
+
+        return response()->json([
+            'ok' => true,
+            'fresh' => $fresh,
+            'bridge' => is_array($bridge) ? $bridge : null,
+        ]);
+    }
+
+    public function browserHeartbeat(Device $device): JsonResponse
+    {
+        if (! $device->is_active) {
+            return response()->json([
+                'ok' => false,
+                'message' => 'This reader is disabled.',
+            ], 409);
+        }
+
+        $device->forceFill(['last_seen_at' => now()])->save();
+
+        return response()->json(['ok' => true]);
+    }
+
+    /**
      * Operator tool: inject a tag UID as if the MFRC522 had read it.
      */
     public function simulate(Request $request, Device $device): JsonResponse

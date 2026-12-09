@@ -25,7 +25,7 @@ Nothing here runs on dangerous voltage. The ESP32 is powered by 5V from USB and 
 | --- | --- | --- |
 | 5V connected to MFRC522 / OLED VCC | Those chips can be permanently damaged (they may get warm, then stop working) | Use **3V3 only** for both modules |
 | LED connected without its 220Ω resistor | LED burns out instantly and may pop | Always put one 220Ω resistor in series with each LED |
-| Buzzer drawing more than ~20mA from GPIO 27 | The ESP32 pin can overheat over time and may fail; nothing explodes | Keep the beeps short (200ms success / 600ms error, as in the PDF), or use a transistor |
+| Connecting a 5V buzzer directly to GPIO 27 | It may stay silent or overload the ESP32 output | Use the transistor driver in section 5; do not power a 5V buzzer from a GPIO |
 | 5V rail shorted to GND | USB port may shut down, wire or board gets warm | Unplug USB while wiring; inspect before plugging in |
 | Reverse polarity on buzzer or LEDs | They simply won't work (they don't explode) | Match + / − as shown |
 
@@ -52,6 +52,8 @@ Nothing here runs on dangerous voltage. The ESP32 is powered by 5V from USB and 
 
 Keep these wires short — long SPI jumpers cause unreliable reads.
 
+The dashboard reporting the reader as ready means the ESP32 can communicate with the MFRC522 chip; it does not confirm that the antenna is detecting a tag. If a tap produces no `Tag read` in the USB bridge log, verify 3.3V and GND, reseat the SPI wires with USB power disconnected, and place a 13.56MHz tag flat and centered on the reader.
+
 ### 3. 0.96" I2C OLED (SSD1306)
 
 | OLED pin | ESP32 pin |
@@ -75,10 +77,12 @@ Polarity matters — if an LED never lights, swap its legs.
 
 | Buzzer pin | ESP32 pin |
 | --- | --- |
-| + | GPIO 27 |
-| − | GND |
+| Buzzer + | 5V supply |
+| Buzzer − | NPN transistor collector |
+| NPN emitter | GND |
+| GPIO 27 | NPN base through a 1kΩ resistor |
 
-The firmware drives GPIO 27 **HIGH to sound** and LOW to stay silent. Note the pin supplies only 3.3V; if your 5V buzzer is too quiet or silent, use an NPN transistor (2N2222 + 1kΩ base resistor) with the buzzer between 5V and the transistor collector, and tie grounds together.
+The firmware drives GPIO 27 **HIGH to sound** and LOW to stay silent. Use a 2N2222 or similar NPN transistor to switch the 5V buzzer, and connect the 5V supply ground to ESP32 GND. Never connect 5V to GPIO 27.
 
 ### 6. USB-C data cable
 Powers the board and uploads the sketch. Install the CP2102/CH340 driver if no COM port appears.
@@ -127,29 +131,22 @@ Unused pins can be left unconnected.
    LED cathodes -> GND
 ```
 
-## Firmware configuration
+## Firmware and dashboard connection
 
-Open `firmware/rfid_kiosk.ino` and edit the `USER CONFIGURATION` block:
+The default firmware uses USB serial (`USE_SERIAL_BRIDGE 1`), so Wi-Fi credentials and the device token are not required. Install **MFRC522**, **Adafruit SSD1306**, **Adafruit GFX Library**, and **ArduinoJson v7**; select **ESP32 Dev Module** and upload. In **Borrow & Record**, enable **Automatic scan**, connect the ESP32 at **115200 baud**, and leave the dashboard open. The browser forwards scans to Laravel and relays the result back to the ESP32 for LED/buzzer feedback.
 
-```cpp
-const char *WIFI_SSID = "YOUR_WIFI_NAME";
-const char *WIFI_PASS = "YOUR_WIFI_PASSWORD";
-const String SCRIPT_URL = "https://script.google.com/macros/s/YOUR_SCRIPT_ID/exec";
-const char *SERVER_URL = "http://YOUR_SERVER_IP:8000/api";
-const char *DEVICE_TOKEN = "YOUR_DEVICE_TOKEN";
-```
-
-See [`GOOGLE_SHEETS.md`](GOOGLE_SHEETS.md) for the Apps Script setup. The `DEVICE_TOKEN` must match `RFID_DEVICE_TOKEN` in `.env`.
-
-Install libraries: **MFRC522**, **Adafruit SSD1306**, **Adafruit GFX Library**, **ArduinoJson v7**. Select board **ESP32 Dev Module**, upload, and open Serial Monitor at **115200**.
+Direct Wi-Fi mode is optional. To use it, set `USE_SERIAL_BRIDGE` to `0` and configure the `USER CONFIGURATION` values locally: a 2.4 GHz SSID/password, a LAN-reachable `SERVER_URL` (not `localhost`), and the device token matching `RFID_DEVICE_TOKEN` in `.env`. Do not commit credentials. See [`GOOGLE_SHEETS.md`](GOOGLE_SHEETS.md) for optional Apps Script logging.
 
 ## Behaviour from the documentation
 
 - Borrower card tap → green LED + **200ms** beep; OLED shows `Hi <name>` / `Tap the item now`.
-- Item tag tap → loan recorded; green LED + **200ms** beep; transaction sent to Google Sheets and the dashboard.
+- Scan one or more available item tags during the 10-second borrower session → each loan is recorded; the session timer renews after each checkout.
+- To return an item, scan that same borrowed item tag twice within the return-confirmation window.
 - Borrowed item tap → returned; same success feedback and a `RETURNED` log.
-- Unregistered tag or missing ID tap → red LED + **600ms** beep with the reason on the OLED.
-- If no item is tapped within **10 seconds** of the ID card, the borrower session is cleared and the OLED returns to idle.
+- New borrower card tapped while the kiosk is idle → automatically creates a guest borrower with the card UID and unique borrower code; update the person's details under Borrowers.
+- Unknown tag while waiting for an item → dashboard shows its UID and offers item registration.
+- Missing ID tap → red LED + **600ms** beep with the reason on the OLED.
+- If no item is tapped within **10 seconds** of the ID card, the borrower session is cleared and the OLED returns to idle. The dashboard also expires the matching server-side session so the next unknown card can be registered as a new borrower.
 - Every transaction is also stored in the Laravel dashboard (`/api/scans`) for live monitoring.
 
 ## Test with the seeded tags
@@ -157,14 +154,15 @@ Install libraries: **MFRC522**, **Adafruit SSD1306**, **Adafruit GFX Library**, 
 | Tag UID | What it is |
 | --- | --- |
 | `B1000000000002` | Ben Carter's borrower card |
+| `041A2B3C4D5E01` | Dell Latitude 5420 item tag |
 | `041A2B3C4D5E02` | MacBook Air M2 item tag |
 
 1. Tap the card → OLED *Hi Ben* / *Tap the item now*, one short beep.
-2. Tap the item → *Checkout complete*, green LED + short beep.
-3. Tap the item again → *Item returned*, green LED + short beep.
-4. Tap an unregistered tag → *Unknown tag*, red LED + long beep.
+2. Tap the Dell tag, then the MacBook tag within the session window; both checkouts are recorded for Ben.
+3. Tap either borrowed item tag twice to confirm its return.
+4. Tap an unregistered item tag while waiting for an item to open its item-registration action.
 
-For new tags, tap them once and copy the UID from **RFID Activity** into the item or borrower record in the dashboard. You can also run `php artisan db:seed --class=PdfDemoSeeder` to register the demo tags from the documentation (Juan, Maria, Multimeter, Screwdriver).
+New borrower cards are registered automatically on their first tap while the kiosk is idle; the card UID is saved uniquely and the borrower can be renamed in **Borrowers**. For new item tags, first scan a borrower card, then scan the item tag to reveal the **Register item tag** action. The UID is prefilled and duplicate assignments are rejected. You can also run `php artisan db:seed --class=PdfDemoSeeder` to register the demo tags from the documentation (Juan, Maria, Multimeter, Screwdriver).
 
 ## Troubleshooting
 
@@ -172,9 +170,10 @@ For new tags, tap them once and copy the UID from **RFID Activity** into the ite
 | --- | --- |
 | OLED dark | I2C address (`0x3C` vs `0x3D`), SDA/SCL swap, 3V3 not 5V |
 | MFRC522 version `0x00` or `0xFF` | SPI wiring, 3V3 power, common ground |
+| MFRC522 version marked `unstable` or changing (for example `0xED`/`0xC0`) | Check 3V3, common ground, short SPI wires, and SDA/SS, SCK, MOSI, MISO, and RST connections |
 | No sound | Buzzer + on GPIO 27, − on GND; try a 3.3V-compatible buzzer or transistor |
-| WiFi fails | SSID/password, 2.4GHz network (ESP32 doesn't use 5GHz) |
-| Kiosk stays Offline | Wrong `SERVER_URL` IP or wrong device token |
+| WiFi fails | Wi-Fi is unused in the default USB serial mode; for direct Wi-Fi mode, check the 2.4GHz SSID/password |
+| Kiosk stays Offline | Keep Borrow & Record open, enable Automatic scan, and connect the ESP32 serial port |
 | "Net error" on tap | Server not running or kiosk disabled in `/devices` |
 | Google Sheet empty | Script URL not deployed for "Anyone", or `YOUR_SCRIPT_ID` still in the sketch |
 | "Unknown tag" on every tap | UID not registered in items/borrowers; copy it from RFID Activity |

@@ -16,6 +16,9 @@ class Loan extends Model
         'borrowed_at',
         'due_at',
         'returned_at',
+        'returned_damaged',
+        'damage_notes',
+        'return_requested_at',
         'status',
         'notes',
     ];
@@ -26,6 +29,8 @@ class Loan extends Model
             'borrowed_at' => 'datetime',
             'due_at' => 'datetime',
             'returned_at' => 'datetime',
+            'returned_damaged' => 'boolean',
+            'return_requested_at' => 'datetime',
         ];
     }
 
@@ -59,8 +64,34 @@ class Loan extends Model
         $this->update([
             'status' => 'returned',
             'returned_at' => now(),
+            'return_requested_at' => null,
         ]);
 
-        $this->item->update(['status' => 'available']);
+        $this->item?->syncStatusFromLoans();
+    }
+
+    /**
+     * First scan of a borrowed item: ask for a second scan to confirm return.
+     */
+    public function requestReturn(): void
+    {
+        $this->update(['return_requested_at' => now()]);
+    }
+
+    /**
+     * Second scan of the same item: confirm the return.
+     */
+    public function confirmReturn(): void
+    {
+        $this->markReturned();
+    }
+
+    public function isReturnPending(?int $seconds = null): bool
+    {
+        $seconds ??= (int) config('rfid.return_confirm_seconds', 12);
+
+        return $this->status === 'active'
+            && $this->return_requested_at !== null
+            && $this->return_requested_at->gt(now()->subSeconds($seconds));
     }
 }

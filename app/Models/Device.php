@@ -17,6 +17,11 @@ class Device extends Model
         'token_hash',
         'mode',
         'current_borrower_id',
+        'pending_item_id',
+        'pending_item_at',
+        'last_scan_uid',
+        'last_scan_at',
+        'pending_return_loan_id',
         'last_seen_at',
         'ip_address',
         'is_active',
@@ -27,6 +32,8 @@ class Device extends Model
     protected function casts(): array
     {
         return [
+            'pending_item_at' => 'datetime',
+            'last_scan_at' => 'datetime',
             'last_seen_at' => 'datetime',
             'is_active' => 'boolean',
         ];
@@ -35,6 +42,16 @@ class Device extends Model
     public function currentBorrower(): BelongsTo
     {
         return $this->belongsTo(Borrower::class, 'current_borrower_id');
+    }
+
+    public function pendingItem(): BelongsTo
+    {
+        return $this->belongsTo(Item::class, 'pending_item_id');
+    }
+
+    public function pendingReturnLoan(): BelongsTo
+    {
+        return $this->belongsTo(Loan::class, 'pending_return_loan_id');
     }
 
     public function scans(): HasMany

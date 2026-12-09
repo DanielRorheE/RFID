@@ -4,7 +4,7 @@
 
 @section('content')
     <div class="mb-6">
-        <p class="text-sm text-slate-500">Connect a reader, choose a mode, and scan. Previously approved USB readers reconnect automatically.</p>
+        <p class="text-sm text-slate-500">Plug in a reader and it connects automatically. No button is needed after the first browser permission.</p>
     </div>
 
     @if ($devices->contains(fn ($device) => ! $device->is_active))
@@ -43,29 +43,12 @@
                     </div>
 
                     <div class="p-5">
-                        <div class="flex flex-wrap items-center justify-between gap-3">
-                            <div>
-                                <p class="text-xs font-semibold uppercase tracking-wide text-slate-500">Reader mode</p>
-                                <p class="mt-1 text-sm text-slate-600">
-                                    {{ $device->mode === 'borrow' ? 'Scan borrower card, then item.' : 'Scan an item to return it.' }}
-                                </p>
-                            </div>
-                            <div class="flex gap-2">
-                                <form method="POST" action="{{ route('devices.mode', $device) }}">
-                                    @csrf
-                                    <input type="hidden" name="mode" value="borrow">
-                                    <button class="rounded-lg px-3 py-2 text-xs font-semibold {{ $device->mode === 'borrow' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200' }}">Borrow</button>
-                                </form>
-                                <form method="POST" action="{{ route('devices.mode', $device) }}">
-                                    @csrf
-                                    <input type="hidden" name="mode" value="return">
-                                    <button class="rounded-lg px-3 py-2 text-xs font-semibold {{ $device->mode === 'return' ? 'bg-indigo-600 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200' }}">Return</button>
-                                </form>
-                            </div>
+                        <div class="rounded-xl bg-slate-50 px-4 py-3 text-sm text-slate-600">
+                            For tagless stock, scan the borrower ID to borrow one unit and scan it again to return it. For tagged inventory, scan the borrower ID, then the item tag.
                         </div>
 
                         <div class="mt-4 flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 text-sm">
-                            <span class="text-slate-500">Active borrower</span>
+                            <span class="text-slate-500">Last scanned card</span>
                             @if ($device->currentBorrower)
                                 <span class="flex items-center gap-3">
                                     <strong class="text-slate-800">{{ $device->currentBorrower->name }}</strong>
@@ -113,54 +96,7 @@
         </div>
 
         @if ($devices->isNotEmpty())
-        <section id="usb-serial-panel"
-                 data-scan-url="{{ $devices->first() ? route('devices.simulate', $devices->first()) : '' }}"
-                 class="h-fit rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-            <div class="flex items-start justify-between gap-3">
-                <div>
-                    <h2 class="font-bold text-slate-900">USB reader</h2>
-                    <p class="mt-1 text-xs text-slate-500">Plug in your reader, then scan a registered tag.</p>
-                </div>
-                <span data-usb-status class="shrink-0 rounded-full bg-slate-100 px-3 py-1 text-xs font-bold text-slate-600">Waiting</span>
-            </div>
-
-            <div data-usb-serial-unsupported class="mt-3 hidden rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                Serial connection requires Chrome or Edge. Keyboard readers still work.
-            </div>
-            <div data-usb-hid-unsupported class="mt-2 hidden rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                HID connection requires Chrome or Edge.
-            </div>
-
-            <div class="mt-4 grid grid-cols-2 gap-2">
-                <button type="button" data-usb-connect class="rounded-lg bg-indigo-600 px-3 py-2.5 text-sm font-semibold text-white hover:bg-indigo-700">Connect serial</button>
-                <button type="button" data-usb-hid-connect class="rounded-lg border border-slate-200 px-3 py-2.5 text-sm font-semibold text-slate-700 hover:bg-slate-50">Connect HID</button>
-            </div>
-
-            <div class="mt-3 flex items-center justify-between">
-                <button type="button" data-usb-disconnect class="text-xs font-semibold text-slate-500 hover:text-slate-800">Disconnect reader</button>
-                <span class="text-xs text-slate-400">One-time browser permission</span>
-            </div>
-
-            <details class="mt-4 border-t border-slate-100 pt-4">
-                <summary class="cursor-pointer text-xs font-semibold text-slate-500 hover:text-slate-800">Advanced serial settings</summary>
-                <div class="mt-3 flex items-center gap-3">
-                    <label class="text-xs font-semibold text-slate-500" for="usb-baud">Baud rate</label>
-                    <select id="usb-baud" data-usb-baud class="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700">
-                        <option value="9600">9600</option>
-                        <option value="19200">19200</option>
-                        <option value="38400">38400</option>
-                        <option value="57600">57600</option>
-                        <option value="115200" selected>115200</option>
-                    </select>
-                </div>
-                <div data-usb-log class="mt-3 h-32 overflow-y-auto rounded-lg bg-slate-950 p-3 text-[11px] leading-5"></div>
-                <form data-usb-send-form class="mt-2 flex gap-2">
-                    <input type="text" data-usb-command placeholder="Serial command"
-                           class="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-100">
-                    <button type="submit" class="rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-800">Send</button>
-                </form>
-            </details>
-        </section>
+        @include('partials.usb-serial-panel', ['device' => $devices->first()])
         @endif
     </div>
 @endsection

@@ -18,6 +18,7 @@ class ScanEvent extends Model
         'kind',
         'action',
         'success',
+        'audio_event',
         'message',
         'meta',
         'created_at',

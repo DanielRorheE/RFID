@@ -14,6 +14,8 @@ class Item extends Model
         'code',
         'uid',
         'name',
+        'quantity',
+        'damaged_quantity',
         'category',
         'description',
         'location',
@@ -26,6 +28,8 @@ class Item extends Model
     {
         return [
             'acquired_at' => 'date',
+            'quantity' => 'integer',
+            'damaged_quantity' => 'integer',
         ];
     }
 
@@ -39,9 +43,38 @@ class Item extends Model
         return $this->loans()->where('status', 'active')->latest('borrowed_at')->first();
     }
 
+    public function availableQuantity(): int
+    {
+        if ($this->status !== 'available') {
+            return 0;
+        }
+
+        return max(
+            0,
+            (int) $this->quantity
+                - (int) $this->damaged_quantity
+                - $this->loans()->where('status', 'active')->count(),
+        );
+    }
+
     public function isAvailable(): bool
     {
-        return $this->status === 'available';
+        return $this->availableQuantity() > 0;
+    }
+
+    public function syncStatusFromLoans(): void
+    {
+        if (! in_array($this->status, ['available', 'borrowed'], true)) {
+            return;
+        }
+
+        $usableQuantity = max(0, (int) $this->quantity - (int) $this->damaged_quantity);
+        $activeLoans = $this->loans()->where('status', 'active')->count();
+        $this->update([
+            'status' => $usableQuantity === 0
+                ? 'maintenance'
+                : ($activeLoans >= $usableQuantity ? 'borrowed' : 'available'),
+        ]);
     }
 
     public function scopeAvailable($query)

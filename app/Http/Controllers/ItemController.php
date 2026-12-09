@@ -3,6 +3,8 @@
 namespace App\Http\Controllers;
 
 use App\Models\Item;
+use App\Models\Borrower;
+use App\Services\RfidService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
@@ -29,14 +31,22 @@ class ItemController extends Controller
         return view('items.index', compact('items', 'search', 'status'));
     }
 
-    public function create(): View
+    public function create(Request $request): View
     {
-        return view('items.form', ['item' => new Item()]);
+        $uid = RfidService::normalizeUid((string) $request->query('uid', ''));
+
+        return view('items.form', ['item' => new Item(['uid' => $uid])]);
     }
 
     public function store(Request $request): RedirectResponse
     {
+        $request->merge(['uid' => $this->normalizeOptionalUid($request->input('uid'))]);
+        $request->merge(['quantity' => $request->input('quantity', 1)]);
         $data = $this->validateItem($request);
+        $uid = $data['uid'] ?? null;
+        if ($uid && Borrower::where('tag_uid', $uid)->exists()) {
+            return back()->withErrors(['uid' => 'This UID is already assigned to a borrower.'])->withInput();
+        }
         $data['code'] = $data['code'] ?: $this->nextCode('ITM-');
 
         Item::create($data);
@@ -56,7 +66,22 @@ class ItemController extends Controller
 
     public function update(Request $request, Item $item): RedirectResponse
     {
-        $item->update($this->validateItem($request, $item));
+        $request->merge(['uid' => $this->normalizeOptionalUid($request->input('uid'))]);
+        $request->merge(['quantity' => $request->input('quantity', $item->quantity)]);
+        $data = $this->validateItem($request, $item);
+        $uid = $data['uid'] ?? null;
+        if ($uid && Borrower::where('tag_uid', $uid)->exists()) {
+            return back()->withErrors(['uid' => 'This UID is already assigned to a borrower.'])->withInput();
+        }
+        $activeLoans = $item->loans()->where('status', 'active')->count();
+        if ($data['quantity'] < $activeLoans + (int) $item->damaged_quantity) {
+            return back()->withErrors(['quantity' => 'Stock quantity cannot be less than the number of active loans plus damaged units.'])->withInput();
+        }
+        $quantityChanged = (int) $item->quantity !== (int) $data['quantity'];
+        $item->update($data);
+        if ($quantityChanged) {
+            $item->syncStatusFromLoans();
+        }
 
         return redirect()->route('items.index')->with('success', 'Item updated successfully.');
     }
@@ -78,6 +103,7 @@ class ItemController extends Controller
             'code' => ['nullable', 'string', 'max:50', 'unique:items,code'.($item ? ','.$item->id : '')],
             'uid' => ['nullable', 'string', 'max:50', 'unique:items,uid'.($item ? ','.$item->id : '')],
             'name' => ['required', 'string', 'max:150'],
+            'quantity' => ['required', 'integer', 'min:1', 'max:100000'],
             'category' => ['nullable', 'string', 'max:80'],
             'description' => ['nullable', 'string', 'max:1000'],
             'location' => ['nullable', 'string', 'max:120'],
@@ -93,5 +119,16 @@ class ItemController extends Controller
         $number = $last ? (int) substr($last, strlen($prefix)) + 1 : 1;
 
         return $prefix.str_pad((string) $number, 4, '0', STR_PAD_LEFT);
+    }
+
+    private function normalizeOptionalUid(mixed $uid): mixed
+    {
+        if (! is_string($uid)) {
+            return $uid;
+        }
+
+        $normalized = RfidService::normalizeUid((string) $uid);
+
+        return $normalized !== '' ? $normalized : null;
     }
 }

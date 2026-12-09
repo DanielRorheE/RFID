@@ -41,12 +41,12 @@ const char *DEVICE_TOKEN = "YOUR_DEVICE_TOKEN"; // matches RFID_DEVICE_TOKEN in 
 const char *FIRMWARE_VERSION = "2.0.0";
 // ======================================================
 
-// Pin map from the documentation.
+// Pin map from the documentation (docs/WIRING.md).
 #define SS_PIN     5    // MFRC522 SDA / SS
 #define RST_PIN    4    // MFRC522 RST
-#define GREEN_LED  17   // green LED anode via 220 ohm
-#define RED_LED    2    // red LED anode via 220 ohm
-#define BUZZER     16   // buzzer + to GPIO 16, - to GND
+#define GREEN_LED  25   // green LED anode via 220 ohm
+#define RED_LED    26   // red LED anode via 220 ohm
+#define BUZZER     27   // buzzer + to GPIO 27, - to GND
 // MFRC522 SCK=18, MISO=19, MOSI=23 | OLED SDA=21, SCL=22
 
 #define SCREEN_WIDTH 128
@@ -60,6 +60,7 @@ Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, -1);
 int currentBorrower = -1;                 // borrower waiting to tap an item
 String activeBorrower = "";
 unsigned long borrowerTime = 0;
+unsigned long resultDisplayUntil = 0;
 const unsigned long TAP_TIMEOUT = 10000;  // ms - from the documentation
 
 String currentMode = "borrow";
@@ -68,13 +69,22 @@ unsigned long lastStatePoll = 0;
 unsigned long lastHeartbeat = 0;
 unsigned long lastUidAt = 0;
 String lastUid = "";
+const unsigned long WIFI_RETRY_INTERVAL = 20000;
+unsigned long lastWiFiAttempt = 0;
+bool wifiAttemptStarted = false;
 
-// Faculty WiFi blocks device-to-device traffic, so taps are forwarded by a
-// small PC service over USB. The firmware asks the bridge for the result and
-// plays the correct LED/buzzer feedback from the FEEDBACK: reply.
+// The dashboard browser forwards scans and feedback over USB serial, avoiding
+// WiFi credentials and network reachability requirements on the ESP32.
 #define USE_SERIAL_BRIDGE 1
 bool bridgePending = false;
 unsigned long bridgeAt = 0;
+
+// The MFRC522 is detected at boot; if it is missing (loose wire, no 3.3V) the
+// kiosk keeps showing the error and retries, so reseating the cable recovers
+// without a power cycle.
+bool readerReady = false;
+byte readerVersion = 0;
+unsigned long lastReaderRetry = 0;
 
 // -------------------- Display --------------------
 // line1 is drawn large (max 10 characters), line2 small (max 21 characters).
@@ -107,16 +117,8 @@ void showIdle()
 // -------------------- Feedback --------------------
 void beep(int ms)
 {
-  // Manually toggle at ~2kHz: drives passive buzzers and still sounds active
-  // ones. This core (1.0.6) has no built-in tone() for ESP32.
-  unsigned long start = millis();
-  while (millis() - start < ms)
-  {
-    digitalWrite(BUZZER, HIGH);
-    delayMicroseconds(250);
-    digitalWrite(BUZZER, LOW);
-    delayMicroseconds(250);
-  }
+  digitalWrite(BUZZER, HIGH);
+  delay(ms);
   digitalWrite(BUZZER, LOW);
 }
 
@@ -155,36 +157,19 @@ String readUID()
 void connectWiFi()
 {
   if (WiFi.status() == WL_CONNECTED)
+  {
+    wifiAttemptStarted = false;
+    return;
+  }
+
+  if (wifiAttemptStarted && millis() - lastWiFiAttempt < WIFI_RETRY_INTERVAL)
     return;
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  showMsg("WiFi...", "Please wait...");
-
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 20000)
-  {
-    delay(500);
-  }
-
-  if (WiFi.status() == WL_CONNECTED)
-  {
-    Serial.print(F("WiFi OK, IP: "));
-    Serial.println(WiFi.localIP());
-    Serial.print(F("AP: "));
-    Serial.print(WiFi.BSSIDstr());
-    Serial.print(F(" ch="));
-    Serial.print(WiFi.channel());
-    Serial.print(F(" gw="));
-    Serial.println(WiFi.gatewayIP());
-    showMsg("WiFi OK", "Connected");
-  }
-  else
-  {
-    Serial.println(F("WiFi failed - will retry"));
-    showMsg("WiFi fail", "Will retry later");
-  }
-  delay(1000);
+  lastWiFiAttempt = millis();
+  wifiAttemptStarted = true;
+  Serial.println(F("WiFi connection started; RFID scanning remains active"));
 }
 
 // -------------------- Google Sheets logging --------------------
@@ -210,6 +195,14 @@ String urlEncode(const String &s)
 // Sends one transaction to Google Sheets. Returns true if it was saved.
 bool sendLog(const String &borrower, const String &item, const String &action)
 {
+#if USE_SERIAL_BRIDGE
+  // In USB bridge mode the PC owns the network path (Laravel + optional sheet
+  // logging), so never block the kiosk trying to join WiFi here.
+  (void)borrower;
+  (void)item;
+  (void)action;
+  return false;
+#else
   if (WiFi.status() != WL_CONNECTED)
   {
     connectWiFi();
@@ -237,6 +230,7 @@ bool sendLog(const String &borrower, const String &item, const String &action)
 
   Serial.printf("Log %s -> HTTP %d\n", action.c_str(), code);
   return code == 200;
+#endif
 }
 
 // -------------------- Dashboard API --------------------
@@ -341,6 +335,37 @@ void applyScanResult(String tone, String title, String message, String borrower,
   showMsg(title, message);
   Serial.println("SCAN_RESULT:" + title + " | " + message);
 
+#if USE_SERIAL_BRIDGE
+  // The PC bridge owns the transaction; mirror its borrower state for the
+  // local timeout and idle display.
+  (void)item;
+  if (tone == "error")
+    signalResult(false);
+  else
+  {
+    if (title == "Borrower identified" || title == "Borrower registered" || title == "Checkout complete")
+    {
+      currentBorrower = 0;
+      activeBorrower = borrower;
+      borrowerTime = millis();
+    }
+    else if (title == "Confirm return" || title == "Item returned")
+    {
+      currentBorrower = -1;
+      activeBorrower = "";
+      borrowerTime = 0;
+    }
+
+    if (tone == "info")
+    {
+      signalResult(true);
+      signalResult(true);
+    }
+    else
+      signalResult(true);
+  }
+  resultDisplayUntil = millis() + 3000;
+#else
   if (tone == "error")
   {
     signalResult(false);
@@ -360,9 +385,7 @@ void applyScanResult(String tone, String title, String message, String borrower,
   if (tone == "success" && title == "Checkout complete")
   {
     sendLog(borrower, item, "BORROWED");
-    currentBorrower = -1;
-    activeBorrower = "";
-    borrowerTime = 0;
+    borrowerTime = millis();
   }
   else if (tone == "success" && title == "Item returned")
   {
@@ -373,6 +396,7 @@ void applyScanResult(String tone, String title, String message, String borrower,
   }
 
   signalResult(tone == "success");
+#endif
 }
 
 // Borrower ID tapped, item tapped, or an unregistered tag.
@@ -513,6 +537,23 @@ void handleSerialCommands()
 
     if (line == "PING")
       Serial.println("OK:PING");
+    else if (line == "INFO")
+      Serial.printf("INFO:version=0x%X;reader=%s;ss=%d;rst=%d;sck=18;miso=19;mosi=23\n",
+                    readerVersion, readerReady ? "ok" : "error", SS_PIN, RST_PIN);
+    else if (line == "PROBE")
+    {
+      Serial.println(F("PROBE:begin"));
+      if (probeReaderPins())
+      {
+        showMsg("RFID", "Reader found");
+        Serial.println(F("PROBE:found"));
+      }
+      else
+      {
+        Serial.println(F("PROBE:none"));
+        showMsg("RFID ERROR", "Check MFRC522 wiring");
+      }
+    }
     else if (line == "STATE")
       Serial.println("STATE:mode=" + currentMode +
                      ";borrower=" + (activeBorrower.length() ? activeBorrower : "none") +
@@ -585,31 +626,48 @@ void handleSerialCommands()
   }
 }
 
-// -------------------- Setup --------------------
-void setup()
+// -------------------- Reader init --------------------
+bool isRecognizedReaderVersion(byte version)
 {
-  Serial.begin(115200);
-  Serial.setTimeout(20); // don't let a half-typed command block the kiosk loop
-  delay(100);
+  // 0x82 is the stable clone ID observed on this kiosk's reader.
+  return version == 0x82 || version == 0x88 || version == 0x90 ||
+         version == 0x91 || version == 0x92 || version == 0x12;
+}
 
-  pinMode(GREEN_LED, OUTPUT);
-  pinMode(RED_LED, OUTPUT);
-  pinMode(BUZZER, OUTPUT);
-  digitalWrite(GREEN_LED, LOW);
-  digitalWrite(RED_LED, LOW);
-  digitalWrite(BUZZER, LOW);
+bool readStableReaderVersion(MFRC522 *candidate, byte &version)
+{
+  byte previous = 0;
+  byte consecutiveMatches = 0;
 
-  Wire.begin(21, 22);
-  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C))
-    Serial.println(F("OLED not found - check wiring"));
+  for (int attempt = 0; attempt < 6; attempt++)
+  {
+    version = candidate->PCD_ReadRegister(candidate->VersionReg);
+    if (!isRecognizedReaderVersion(version))
+    {
+      previous = 0;
+      consecutiveMatches = 0;
+    }
+    else if (version == previous)
+    {
+      consecutiveMatches++;
+      if (consecutiveMatches >= 3)
+        return true;
+    }
+    else
+    {
+      previous = version;
+      consecutiveMatches = 1;
+    }
 
-  showMsg("RFID", "Booting...");
+    delay(50);
+  }
 
-  SPI.begin(18, 19, 23, 5); // SCK, MISO, MOSI, SS
-  SPI.setFrequency(1000000); // slower bus is more tolerant of long jumper wires
+  return false;
+}
 
-  byte version = 0;
-  bool readerFound = false;
+// Try both SS/RST orientations; require a stable version-register response.
+bool initReader()
+{
   MFRC522 *candidates[2] = { &rfid, &rfidSwap };
 
   for (int c = 0; c < 2; c++)
@@ -622,39 +680,153 @@ void setup()
     delay(50);
 
     candidates[c]->PCD_Init();
-    for (int attempt = 0; attempt < 3; attempt++)
-    {
-      version = candidates[c]->PCD_ReadRegister(candidates[c]->VersionReg);
-      if (version != 0x00 && version != 0xFF)
-        break;
-      delay(150);
-    }
+    const bool versionStable = readStableReaderVersion(candidates[c], readerVersion);
 
-    Serial.printf("MFRC522 candidate %d (SS %d/RST %d) version 0x%X\n",
-                  c, (c == 0) ? SS_PIN : RST_PIN, rstPin, version);
+    Serial.printf("MFRC522 candidate %d (SS %d/RST %d) version 0x%X%s\n",
+                  c, (c == 0) ? SS_PIN : RST_PIN, rstPin, readerVersion,
+                  versionStable ? "" : " (unstable)");
 
-    if (version != 0x00 && version != 0xFF)
+    if (versionStable)
     {
       reader = candidates[c];
-      readerFound = true;
-      break;
+      readerReady = true;
+      return true;
     }
   }
 
-  if (!readerFound)
+  readerReady = false;
+  return false;
+}
+
+// Try an arbitrary SPI pin combination. Used by the PROBE diagnostic to find
+// the reader when the jumper wires do not match the documented pin map.
+bool initReaderAtPins(int sck, int miso, int mosi, int ss, int rst, const char *tag)
+{
+  SPI.end();
+  pinMode(rst, OUTPUT);
+  digitalWrite(rst, LOW);
+  delay(30);
+  digitalWrite(rst, HIGH);
+  delay(50);
+  pinMode(ss, OUTPUT);
+  digitalWrite(ss, HIGH);
+
+  SPI.begin(sck, miso, mosi, ss);
+  SPI.setFrequency(1000000);
+
+  MFRC522 *candidate = new MFRC522(ss, rst);
+  candidate->PCD_Init();
+
+  byte version = 0;
+  const bool versionStable = readStableReaderVersion(candidate, version);
+
+  Serial.printf("PROBE %s ss=%d rst=%d mosi=%d miso=%d sck=%d ver=0x%X%s\n",
+                tag, ss, rst, mosi, miso, sck, version,
+                versionStable ? "" : " (unstable)");
+
+  if (versionStable)
+  {
+    reader = candidate;
+    readerVersion = version;
+    readerReady = true;
+    Serial.println(F("READER_OK"));
+    return true;
+  }
+
+  delete candidate;
+  return false;
+}
+
+// Brute-force the likely wiring mistakes: SS/RST on other pins and MOSI/MISO
+// swapped. Only runs on demand (PROBE command) because it takes ~30 seconds.
+bool probeReaderPins()
+{
+  // GPIO 21/22 are the OLED's I2C pins, so never probe them; the rest are the
+  // pins the reader could plausibly be plugged into.
+  // Avoid the onboard LED, status LEDs, and buzzer during pin probing.
+  const int ssPins[] = {5, 4, 15, 13, 14, 32, 33};
+  const int rstPins[] = {4, 5, 15};
+  const int ssCount = sizeof(ssPins) / sizeof(ssPins[0]);
+  const int rstCount = sizeof(rstPins) / sizeof(rstPins[0]);
+
+  // Common SPI buses: the documented VSPI mapping (and its MOSI/MISO swap)
+  // plus the HSPI mapping some tutorials use.
+  const int buses[][3] = {
+      {18, 19, 23}, // VSPI: sck, miso, mosi
+      {18, 23, 19}, // VSPI with MOSI/MISO swapped
+      {14, 12, 13}, // HSPI
+      {14, 13, 12}, // HSPI with MOSI/MISO swapped
+  };
+  const char *tags[] = {"vspi", "vspi-swap", "hspi", "hspi-swap"};
+  const int busCount = 4;
+
+  for (int b = 0; b < busCount; b++)
+    for (int r = 0; r < rstCount; r++)
+      for (int s = 0; s < ssCount; s++)
+        if (ssPins[s] != rstPins[r] &&
+            initReaderAtPins(buses[b][0], buses[b][1], buses[b][2], ssPins[s], rstPins[r], tags[b]))
+          return true;
+
+  return false;
+}
+
+// -------------------- Setup --------------------
+void setup()
+{
+  Serial.begin(115200);
+  Serial.setTimeout(20); // don't let a half-typed command block the kiosk loop
+  delay(100);
+
+  Serial.println();
+#if USE_SERIAL_BRIDGE
+  Serial.println(F("RFID kiosk booting in serial bridge mode"));
+#else
+  Serial.println(F("RFID kiosk booting"));
+#endif
+
+  pinMode(GREEN_LED, OUTPUT);
+  pinMode(RED_LED, OUTPUT);
+  pinMode(BUZZER, OUTPUT);
+  digitalWrite(GREEN_LED, LOW);
+  digitalWrite(RED_LED, LOW);
+  digitalWrite(BUZZER, LOW);
+
+  Wire.begin(21, 22);
+  if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C))
+    Serial.println(F("OLED not found - check wiring"));
+  else
+    Serial.println(F("OLED ready"));
+
+  showMsg("RFID", "Booting...");
+
+  SPI.begin(18, 19, 23, 5); // SCK, MISO, MOSI, SS
+  SPI.setFrequency(1000000); // slower bus is more tolerant of long jumper wires
+
+  if (!initReader())
+  {
+    // Keep this message on screen instead of hiding it behind the idle screen.
     showMsg("RFID ERROR", "Check MFRC522 wiring");
+    Serial.println(F("READER_ERROR: version register did not respond"));
+  }
 
 #if !USE_SERIAL_BRIDGE
   connectWiFi();
-  fetchState();
 #endif
-  showIdle();
+  if (readerReady)
+    showIdle();
+  Serial.println(F("RFID kiosk ready"));
 }
 
 // -------------------- Main loop --------------------
 void loop()
 {
   handleSerialCommands();
+
+  if (resultDisplayUntil && (long)(millis() - resultDisplayUntil) >= 0)
+  {
+    resultDisplayUntil = 0;
+    showIdle();
+  }
 
 #if USE_SERIAL_BRIDGE
   if (bridgePending && millis() - bridgeAt > 5000)
@@ -678,21 +850,42 @@ void loop()
   if (WiFi.status() != WL_CONNECTED)
   {
     connectWiFi();
-    lastStatePoll = 0;
   }
-
-  if (millis() - lastStatePoll > 15000)
+  else
   {
-    fetchState();
-    lastStatePoll = millis();
-  }
+    wifiAttemptStarted = false;
 
-  if (millis() - lastHeartbeat > 60000)
-  {
-    sendHeartbeat();
-    lastHeartbeat = millis();
+    if (millis() - lastStatePoll > 15000)
+    {
+      fetchState();
+      lastStatePoll = millis();
+    }
+
+    if (millis() - lastHeartbeat > 60000)
+    {
+      sendHeartbeat();
+      lastHeartbeat = millis();
+    }
   }
 #endif
+
+  // Reader missing: keep retrying so reseating the SPI cable recovers live.
+  if (!readerReady)
+  {
+    if (millis() - lastReaderRetry > 3000)
+    {
+      lastReaderRetry = millis();
+      if (initReader())
+      {
+        Serial.println(F("READER_OK"));
+        showMsg("RFID", "Reader ready");
+        delay(700);
+        showIdle();
+      }
+    }
+    delay(60);
+    return;
+  }
 
   if (!reader->PICC_IsNewCardPresent() || !reader->PICC_ReadCardSerial())
   {
@@ -705,7 +898,7 @@ void loop()
   reader->PCD_StopCrypto1();
 
   // Debounce: ignore the same card held on the reader repeatedly.
-  if (uid == lastUid && millis() - lastUidAt < 3000)
+  if (uid == lastUid && millis() - lastUidAt < 1800)
   {
     delay(1000);
     return;

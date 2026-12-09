@@ -4,21 +4,29 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Device;
+use App\Services\RfidService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
 class DeviceController extends Controller
 {
+    public function __construct(private readonly RfidService $rfid)
+    {
+    }
+
     public function state(Request $request): JsonResponse
     {
         /** @var Device $device */
         $device = $request->attributes->get('device');
+        $device = $this->rfid->expireKioskState($device);
         $borrower = $device->currentBorrower;
+        $scanState = $this->rfid->scanState($device);
 
         return response()->json([
             'ok' => true,
             'device' => $device->code,
             'mode' => $device->mode,
+            'scan_state' => $scanState,
             'active' => $device->is_active,
             'borrower' => $borrower ? [
                 'id' => $borrower->id,
@@ -26,10 +34,14 @@ class DeviceController extends Controller
                 'name' => $borrower->name,
             ] : null,
             'display' => [
-                'title' => $device->mode === 'borrow' ? 'BORROW MODE' : 'RETURN MODE',
-                'message' => $borrower
-                    ? 'Card OK: '.$borrower->name
-                    : ($device->mode === 'borrow' ? 'Scan your card' : 'Scan item tag'),
+                'title' => $scanState === 'RETURN_CONFIRMATION_PENDING'
+                    ? 'CONFIRM RETURN'
+                    : ($device->mode === 'borrow' ? 'BORROW MODE' : 'RETURN MODE'),
+                'message' => match ($scanState) {
+                    'RETURN_CONFIRMATION_PENDING' => 'Scan the same item again',
+                    'AWAITING_ITEM_SCAN' => 'Tap item for '.$borrower?->name,
+                    default => $device->mode === 'borrow' ? 'Scan your card' : 'Scan item tag',
+                },
             ],
             'server_time' => now()->toIso8601String(),
         ]);

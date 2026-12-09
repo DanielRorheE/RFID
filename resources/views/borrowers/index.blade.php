@@ -22,13 +22,14 @@
         </form>
 
         <div class="overflow-x-auto">
-            <table class="w-full min-w-[760px] text-left text-sm">
+            <table class="w-full min-w-[900px] text-left text-sm">
                 <thead class="bg-slate-50 text-xs font-semibold uppercase tracking-wider text-slate-500">
                     <tr>
                         <th class="px-6 py-3">Borrower</th>
                         <th class="px-6 py-3">Card UID</th>
                         <th class="px-6 py-3">Department</th>
                         <th class="px-6 py-3">Type</th>
+                        <th class="px-6 py-3">Access</th>
                         <th class="px-6 py-3">Active loans</th>
                         <th class="px-6 py-3 text-right">Actions</th>
                     </tr>
@@ -38,16 +39,24 @@
                         <tr class="transition hover:bg-slate-50/70">
                             <td class="px-6 py-4">
                                 <p class="font-semibold text-slate-800">{{ $borrower->name }}</p>
-                                <p class="mt-0.5 text-xs text-slate-400">{{ $borrower->code }} · {{ $borrower->email ?? 'no email' }}</p>
+                                <p class="mt-0.5 text-xs text-slate-400">ID {{ $borrower->displayId() }} · {{ $borrower->code }} · {{ $borrower->email ?? 'no email' }}</p>
                             </td>
                             <td class="px-6 py-4"><code class="rounded bg-slate-100 px-2 py-1 font-mono text-xs text-slate-600">{{ $borrower->tag_uid ?? '—' }}</code></td>
                             <td class="px-6 py-4 text-slate-600">{{ $borrower->department ?? '—' }}</td>
                             <td class="px-6 py-4"><span class="rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-bold text-indigo-700">{{ ucfirst($borrower->type) }}</span></td>
                             <td class="px-6 py-4">
+                                <span class="rounded-full px-2.5 py-1 text-xs font-bold {{ $borrower->is_banned ? 'bg-rose-50 text-rose-700' : 'bg-emerald-50 text-emerald-700' }}">{{ $borrower->is_banned ? 'Banned' : 'Active' }}</span>
+                            </td>
+                            <td class="px-6 py-4">
                                 <span class="font-semibold {{ $borrower->activeLoans()->count() > 0 ? 'text-amber-600' : 'text-slate-400' }}">{{ $borrower->activeLoans()->count() }}</span>
                             </td>
                             <td class="px-6 py-4">
                                 <div class="flex justify-end gap-2">
+                                    <form method="POST" action="{{ route('borrowers.ban', $borrower) }}">
+                                        @csrf
+                                        <input type="hidden" name="is_banned" value="{{ $borrower->is_banned ? 0 : 1 }}">
+                                        <button class="rounded-lg border px-3 py-1.5 text-xs font-semibold {{ $borrower->is_banned ? 'border-emerald-200 text-emerald-700 hover:bg-emerald-50' : 'border-rose-200 text-rose-700 hover:bg-rose-50' }}">{{ $borrower->is_banned ? 'Unban' : 'Ban' }}</button>
+                                    </form>
                                     <a href="{{ route('borrowers.edit', $borrower) }}" class="rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:text-indigo-600">Edit</a>
                                     <form method="POST" action="{{ route('borrowers.destroy', $borrower) }}" onsubmit="return confirm('Remove this borrower?')">
                                         @csrf @method('DELETE')
@@ -57,7 +66,7 @@
                             </td>
                         </tr>
                     @empty
-                        <tr><td colspan="6" class="px-6 py-14 text-center text-sm text-slate-400">No borrowers found.</td></tr>
+                        <tr><td colspan="7" class="px-6 py-14 text-center text-sm text-slate-400">No borrowers found.</td></tr>
                     @endforelse
                 </tbody>
             </table>

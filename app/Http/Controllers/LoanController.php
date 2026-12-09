@@ -8,6 +8,7 @@ use App\Models\Loan;
 use App\Services\RfidService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\View\View;
 
 class LoanController extends Controller
@@ -50,6 +51,11 @@ class LoanController extends Controller
             'notes' => ['nullable', 'string', 'max:500'],
         ]);
 
+        $borrower = Borrower::findOrFail($data['borrower_id']);
+        if ($borrower->is_banned) {
+            return back()->withInput()->with('error', 'Banned borrowers cannot check out new items.');
+        }
+
         $item = Item::findOrFail($data['item_id']);
 
         if (! $item->isAvailable()) {
@@ -58,14 +64,14 @@ class LoanController extends Controller
 
         $loan = Loan::create([
             'item_id' => $item->id,
-            'borrower_id' => $data['borrower_id'],
+            'borrower_id' => $borrower->id,
             'borrowed_at' => now(),
             'due_at' => $data['due_at'],
             'notes' => $data['notes'],
             'status' => 'active',
         ]);
 
-        $item->update(['status' => 'borrowed']);
+        $item->syncStatusFromLoans();
 
         $this->rfid->log(
             \App\Models\Device::first(),
@@ -101,13 +107,72 @@ class LoanController extends Controller
         return back()->with('success', 'Return recorded. Item is available again.');
     }
 
+    public function markDamaged(Request $request, Loan $loan): RedirectResponse
+    {
+        $data = $request->validate([
+            'damage_notes' => ['nullable', 'string', 'max:500'],
+        ]);
+
+        $result = DB::transaction(function () use ($loan, $data): string {
+            $loan = Loan::query()->lockForUpdate()->findOrFail($loan->id);
+
+            if ($loan->status !== 'returned') {
+                return 'not_returned';
+            }
+
+            if ($loan->returned_damaged) {
+                return 'already_marked';
+            }
+
+            $item = Item::query()->lockForUpdate()->find($loan->item_id);
+            if (! $item) {
+                return 'item_missing';
+            }
+
+            if ((int) $item->damaged_quantity >= (int) $item->quantity) {
+                return 'no_undamaged_units';
+            }
+
+            $loan->update([
+                'returned_damaged' => true,
+                'damage_notes' => $data['damage_notes'] ?? null,
+            ]);
+            $item->update([
+                'damaged_quantity' => (int) $item->damaged_quantity + 1,
+                'condition' => 'poor',
+            ]);
+            $item->syncStatusFromLoans();
+
+            $this->rfid->log(
+                \App\Models\Device::first(),
+                $item->uid ?? $item->code,
+                'item',
+                'damage',
+                true,
+                'Damage reported on returned item: '.$item->name,
+                ['loan_id' => $loan->id, 'damage_notes' => $data['damage_notes'] ?? null],
+            );
+
+            return 'marked';
+        });
+
+        return match ($result) {
+            'marked' => back()->with('success', 'Damage recorded. The damaged unit is no longer available for checkout.'),
+            'not_returned' => back()->with('error', 'Damage can only be recorded after the item is returned.'),
+            'already_marked' => back()->with('error', 'Damage has already been recorded for this return.'),
+            'item_missing' => back()->with('error', 'The item record for this loan could not be found.'),
+            'no_undamaged_units' => back()->with('error', 'All units of this inventory item are already marked damaged.'),
+        };
+    }
+
     public function destroy(Loan $loan): RedirectResponse
     {
-        if ($loan->status === 'active') {
-            $loan->item?->update(['status' => 'available']);
-        }
-
+        $item = $loan->item;
+        $wasActive = $loan->status === 'active';
         $loan->delete();
+        if ($wasActive) {
+            $item?->syncStatusFromLoans();
+        }
 
         return back()->with('success', 'Loan record deleted.');
     }
